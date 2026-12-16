@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { Level } from "@press-hire/cartridge";
 import { rankIndex, ranksOf, shareGrid } from "./progress";
 import { ConceptCard, Stars } from "./story";
+import ProfileEnd from "./Profile";
 import type { Ctx } from "./ui";
 
 /**
@@ -72,6 +73,7 @@ export default function Ending({ ctx, score, fails, perfectEgg, badge, levels, s
         </div>
       </div>
       {perfectEgg && <p className="g-callout">★ {perfectEgg}</p>}
+      {c.profile && <ProfileEnd p={c.profile} slug={slug} />}
       <HighScores ctx={ctx} slug={slug} score={score} canSubmit={canSubmit} />
       {c.about && (
         <section className="g-panel g-about">

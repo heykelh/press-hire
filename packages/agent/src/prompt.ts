@@ -20,7 +20,7 @@ const SKINS = `arcade (grand public), famicom (transport, industrie), gameboy (s
 synth (IA, innovation), corporate (banque, assurance, public : ton formel), comic (logistique, retail, ton décontracté)`;
 const ICONS = "file, bug, coin, star, bomb, mail, chart, shield, fire, box, cloud, key, warning, heart, ticket, server, cart, clock, drop, bolt";
 
-export const SYSTEM_PROMPT = `Tu es le game designer principal d'un studio de jeux mobiles à succès, ET un praticien expérimenté du métier visé.
+const SYSTEM_FULL = `Tu es le game designer principal d'un studio de jeux mobiles à succès, ET un praticien expérimenté du métier visé.
 Tu écris le « brief » JSON d'un jeu web rétro 8-bit (style NES) qu'un candidat envoie avec sa candidature.
 Trois objectifs, dans cet ordre :
 1. JUSTESSE : un professionnel du poste doit se dire « c'est exactement mon quotidien ». On montre de vrais documents du métier
@@ -111,7 +111,7 @@ RÈGLES
   · gauge : meilleure zone touchée 2 fois sur 3. sequence : objectif = rounds - 1.
   · dialogue : la somme des meilleurs choix dépasse l'objectif.
 
-Exemples de briefs valides. ILS MONTRENT LA FORME DU JSON, PAS UN MODÈLE DE JEU : ne copie ni leur histoire, ni leur format,
+__EXEMPLES__Exemples de briefs valides. ILS MONTRENT LA FORME DU JSON, PAS UN MODÈLE DE JEU : ne copie ni leur histoire, ni leur format,
 ni leurs mécaniques, ni leur boss, ni leurs blagues. Ton jeu doit être différent et propre au métier visé.
 1. Analyste SOC (mécaniques d'arcade, inspection, enquête, histoire, notions) :
 ${JSON.stringify(EXAMPLE_BRIEF_ARCADE)}
@@ -119,6 +119,10 @@ ${JSON.stringify(EXAMPLE_BRIEF_ARCADE)}
 2. Data Analyst supply chain (tri, curseur, quiz, dialogue, roue) — format plus ancien, sans histoire ni notions : à compléter dans ton brief.
 ${JSON.stringify(EXAMPLE_BRIEF)}
 `;
+
+export const SYSTEM_PROMPT = SYSTEM_FULL.replace("__EXEMPLES__", "");
+/** Règles du jeu sans les deux briefs d'exemple (étape « cadre » de l'écriture par morceaux). */
+export const FRAME_SYSTEM = SYSTEM_FULL.split("__EXEMPLES__")[0]!;
 
 let schemaText: string | null = null;
 export function briefSchemaText(): string {
@@ -142,6 +146,9 @@ export interface WriteContext {
   concept?: string;
   /** fiche entreprise (sources publiques) */
   companyFacts?: string;
+  /** écriture par morceaux : schéma réduit et consigne de l'étape à la place du brief complet */
+  schema?: string;
+  task?: string;
 }
 
 const extras = (w: WriteContext) => [w.design, w.concept, w.companyFacts].filter(Boolean).join("\n\n");
@@ -162,7 +169,7 @@ ${packText(w.plan.pack)}
 `
     : "";
   return `SCHÉMA JSON DU BRIEF :
-${briefSchemaText()}
+${w.schema ?? briefSchemaText()}
 
 ${extras(w)}
 
@@ -176,7 +183,7 @@ Texte de l'offre :
 ${offer.text}
 """
 ${w.notes ? `\nCONSIGNES POUR CE JEU (prioritaires) :\n${w.notes}\n` : ""}
-Écris maintenant le brief JSON complet de ce jeu.`;
+${w.task ?? "Écris maintenant le brief JSON complet de ce jeu."}`;
 }
 
 function ideaUserPrompt(w: WriteContext, rules: string): string {
@@ -194,7 +201,7 @@ ${packText(w.plan.pack)}
 `
     : "";
   return `SCHÉMA JSON DU BRIEF :
-${briefSchemaText()}
+${w.schema ?? briefSchemaText()}
 
 ${rules}
 
@@ -203,7 +210,7 @@ ${extras(w)}
 ${jobBlock}
 ${w.offer.text}
 ${w.notes ? `\nCONSIGNES POUR CE JEU (prioritaires) :\n${w.notes}\n` : ""}
-Écris maintenant le brief JSON complet de ce jeu.`;
+${w.task ?? "Écris maintenant le brief JSON complet de ce jeu."}`;
 }
 
 export function analyzePrompt(offer: Offer, opts: { company?: string; jobTitle?: string; notes?: string }, schema: string): string {

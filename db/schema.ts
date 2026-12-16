@@ -83,6 +83,31 @@ create table if not exists generations (
   created_at  timestamptz not null default now()
 );
 create index if not exists generations_owner_idx on generations (owner_id, created_at desc);
+
+-- Mode CV (page publique) : jeux de visiteurs, gérés par un lien secret, supprimés au bout de 90 jours
+alter table cartridges add column if not exists kind text not null default 'job';
+alter table cartridges add column if not exists manage_hash text;
+alter table cartridges add column if not exists expires_at timestamptz;
+alter table cartridges add column if not exists notify_topic text;
+create index if not exists cartridges_manage_idx on cartridges (manage_hash);
+insert into accounts (id, name, plan) values ('public', 'Visiteurs (mode CV)', 'free') on conflict (id) do nothing;
+-- limite de générations par visiteur (adresse IP hachée, jamais l'adresse elle-même)
+create table if not exists cv_requests (
+  id         bigserial primary key,
+  ip_hash    text        not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists cv_requests_idx on cv_requests (ip_hash, created_at desc);
+
+-- Un lien par recruteur : on sait qui a joué, jusqu'où, et quand
+create table if not exists share_links (
+  code       text primary key,
+  slug       text        not null,
+  label      text        not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists share_links_slug_idx on share_links (slug);
+alter table play_events add column if not exists ref text;
 `;
 
 /** Les instructions une par une (sans commentaires). */

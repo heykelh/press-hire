@@ -343,7 +343,7 @@ describe("pipeline complet", () => {
   it("analyse, planifie, écrit, relit et livre une cartouche notée", async () => {
     const { llm, calls } = tasked({ analyze: JSON.stringify(SOC_JOB), write: brief, critique: good, repair: brief });
     const { events, last } = await runFull(llm);
-    expect(calls.filter((c) => !["pitch", "repair"].includes(c))).toEqual(["analyze", "write", "critique"]);
+    expect(calls.filter((c) => !["pitch", "repair"].includes(c))).toEqual(["analyze", "frame", "critique"]);
     expect(calls[1]).toBe("pitch");
     expect(last.type).toBe("done");
     if (last.type !== "done") return;
@@ -357,7 +357,7 @@ describe("pipeline complet", () => {
   it("révise le jeu quand les relecteurs le jugent faible", async () => {
     const { llm, calls } = tasked({ analyze: JSON.stringify(SOC_JOB), write: brief, critique: weak, revise: brief, repair: brief });
     const { events, last } = await runFull(llm);
-    expect(calls.filter((c) => !["pitch", "repair"].includes(c))).toEqual(["analyze", "write", "critique", "revise"]);
+    expect(calls.filter((c) => !["pitch", "repair"].includes(c))).toEqual(["analyze", "frame", "critique", "revise"]);
     expect(last.type).toBe("done");
     expect(events.some((e) => e.type === "step" && e.message === "Version révisée retenue.")).toBe(true);
   });

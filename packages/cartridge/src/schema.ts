@@ -682,6 +682,50 @@ export const Cartridge = z.object({
       rationale: z.string(),
     }),
   }),
+  /**
+   * Mode CV : profil du candidat, rempli par le code à partir du CV (jamais écrit librement par le modèle).
+   * Chaque fait porte la citation du CV qui le prouve ; les écrans Parcours et « Pourquoi moi » n'affichent que ça.
+   */
+  profile: z.object({
+    name: z.string().min(1).max(60),
+    headline: z.string().max(160).default(""),
+    summary: z.string().max(600).default(""),
+    timeline: z.array(z.object({
+      id: Id,
+      kind: z.enum(["job", "education", "project"]),
+      title: z.string().min(1).max(120),
+      org: z.string().max(120).default(""),
+      period: z.string().max(60).default(""),
+      learned: z.array(z.string().max(200)).max(5).default([]),
+      skills: z.array(z.string().max(60)).max(10).default([]),
+      quote: z.string().max(300).default(""),
+    })).max(14),
+    skills: z.array(z.object({
+      name: z.string().min(1).max(60),
+      kind: z.enum(["hard", "soft", "tool", "language"]),
+      evidence: z.array(Id).max(6).default([]),
+    })).max(30).default([]),
+    transferable: z.array(z.object({
+      from: z.string().max(160),
+      to: z.string().max(160),
+      evidence: z.array(Id).max(4).default([]),
+    })).max(8).default([]),
+    traits: z.array(z.object({ trait: z.string().max(60), quote: z.string().max(240) })).max(6).default([]),
+    /** exigences de l'offre visée face aux preuves du CV */
+    whyMe: z.array(z.object({
+      requirement: z.string().min(1).max(160),
+      status: z.enum(["proven", "partial", "gap"]),
+      argument: z.string().max(280),
+      evidence: z.array(Id).max(4).default([]),
+    })).max(12).default([]),
+    target: z.object({ job: z.string().max(120).default(""), company: z.string().max(120).default("") }).optional(),
+    links: z.object({
+      email: z.string().max(120).optional(),
+      portfolio: z.string().max(300).optional(),
+      linkedin: z.string().max(300).optional(),
+      github: z.string().max(300).optional(),
+    }).default({}),
+  }).optional(),
   candidate: z.object({
     name: z.string().min(1),
     headline: I18n,

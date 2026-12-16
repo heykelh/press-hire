@@ -60,7 +60,7 @@ describe("mode idée", () => {
     expect(done.cartridge.design.format).toBeTruthy();
     expect(done.slug.startsWith("noel-rouge")).toBe(true);
     expect(prompts.analyze).toContain("IDÉE de jeu");
-    expect(prompts.write).toContain("MODE IDÉE");
-    expect(prompts.write).not.toContain("OFFRE D'EMPLOI\n");
+    expect(prompts.frame).toContain("MODE IDÉE");
+    expect(prompts.frame).not.toContain("OFFRE D'EMPLOI\n");
   });
 });

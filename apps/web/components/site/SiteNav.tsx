@@ -4,6 +4,7 @@ import { logout } from "@/app/studio/actions";
 
 const LINKS = [
   { href: "/", label: "ACCUEIL" },
+  { href: "/cv", label: "MON CV EN JEU" },
   { href: "/demos", label: "DÉMOS" },
   { href: "/gallery", label: "DÉCORS" },
   { href: "/#comment", label: "COMMENT ÇA MARCHE" },

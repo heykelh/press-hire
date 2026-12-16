@@ -84,6 +84,39 @@ est supprimé ; sans source fiable, pas de clin d'œil. Jamais d'avis d'employé
 pour 80 % des étoiles, petites musiques aux moments clés (début, niveau réussi, arrivée du boss, 1UP, game over, record), et **tableau des 10 meilleurs scores de chaque jeu publié** avec 3 initiales (table `scores`,
 route `/api/score` ; tes propres parties connectées au studio ne comptent pas).
 
+### Mode CV (v0.10) — page publique `/cv`
+
+N'importe quel visiteur envoie son CV (PDF, Word ou texte collé) et, s'il le veut, l'offre visée. Il reçoit un jeu qui raconte son
+parcours et se termine sur **pourquoi c'est la bonne personne** pour ce poste.
+
+- **Rien d'inventé** : le modèle extrait la fiche profil en citant le CV pour chaque fait ; le code retrouve chaque citation dans le
+  texte du CV et écarte le reste (expérience, compétence, lien). Les écrans Parcours et « Pourquoi moi » et la fiche PDF sont remplis
+  par le code à partir de cette fiche. Une exigence « prouvée » sans preuve vérifiée est rétrogradée en « en partie ».
+- **Le jeu** : le héros est le candidat ; chaque mini-jeu (écrit par morceaux) reçoit son parcours vérifié et rattache la mission à
+  l'étape qui l'a préparée. Sans offre, le jeu présente le profil et les postes qu'il vise.
+- **Fiche « pourquoi moi »** : `/<jeu>/fiche`, page A4 prête à enregistrer en PDF (exigences ↔ preuves, parcours, compétences).
+- **Liens par recruteur** : un lien `/<jeu>?r=code` par candidature ; on voit qui a ouvert le jeu, qui est arrivé au boss, qui l'a fini.
+  Disponible pour les jeux de CV (page de gestion) et pour les jeux du studio (bouton « LIENS RECRUTEURS »). Notifications : ntfy du
+  propriétaire pour le studio ; pour un jeu de CV, le sujet ntfy choisi par son auteur.
+- **Données personnelles** : consentement obligatoire ; le fichier du CV n'est jamais enregistré ; le jeu ne garde que la fiche
+  vérifiée (e-mail seulement sur demande) ; pages non indexées ; suppression automatique au bout de 90 jours ou à la demande depuis le
+  lien secret de gestion ; l'adresse IP n'est jamais stockée (empreinte quotidienne pour limiter les abus).
+- **Limites** : `CV_PER_VISITOR_DAY` (2 par défaut) et `CV_PER_DAY` (40) protègent les quotas de modèles, partagés avec le studio.
+
+### Écriture par morceaux (v0.9)
+
+L'ancien appel unique envoyait environ 42 000 jetons au modèle (schéma de toutes les mécaniques, deux briefs d'exemple) :
+aucun quota gratuit ne l'encaissait rapidement. Le jeu est maintenant écrit en deux temps :
+
+1. **Le cadre** (environ 8 000 jetons + l'offre) : histoire, variables, notions, titres et intros des niveaux, boss, fin. Les mini-jeux
+   n'y portent que leur type, et l'agent impose ceux du plan (la variété est garantie sans correction).
+2. **Un morceau par niveau et par phase de boss** (environ 3 000 jetons chacun), écrits en parallèle et répartis sur les modèles
+   configurés. Chaque morceau reçoit la seule fiche de son mini-jeu et la fiche complète de la mission jouée (objets réels,
+   décision, erreurs classiques, indicateur) : le contenu colle au métier.
+
+Un morceau raté est relu, puis réécrit seul avec ses erreurs. Si un défaut reste confiné à des mini-jeux après contrôle,
+seuls ces mini-jeux sont réécrits. L'appel unique ne sert plus qu'en secours (cadre illisible).
+
 ### Mécaniques d'action (v0.8)
 
 - **Course** (`runner`) : le héros court, ESPACE ou tap pour sauter ; les objets arrivent au sol ou en l'air. On saute pour attraper les bons objets en hauteur et passer au-dessus des pièges au sol.
@@ -156,7 +189,7 @@ et quand il le termine. Tes propres parties (connecté au studio) et les robots 
 | `ZAI_API_KEY` | 3e choix, gratuit : Z.ai `glm-4.7-flash`, une requête à la fois (`ZAI_MODEL`) |
 | `QWEN_API_KEY` | facultatif : Alibaba Cloud Model Studio (Singapour), quota gratuit d'environ 1M de jetons par modèle pendant 90 jours, puis payant : régler une alerte de dépense — `qwen-plus` puis `qwen-flash` (`QWEN_MODEL`, `QWEN_BASE_URL`) |
 | `GROQ_API_KEY` | conseillé, gratuit sans carte : https://console.groq.com — très rapide, sert à l'analyse et à la relecture (quota gratuit trop petit pour l'écriture) ; `GROQ_TPM` si plan payant |
-| `SAMBANOVA_API_KEY` | conseillé, gratuit sans carte : https://cloud.sambanova.ai — DeepSeek-V3.1, gpt-oss-120b, Llama 3.3 70B ; 20 requêtes et 200 000 jetons par jour et par modèle (`SAMBANOVA_MODEL`) |
+| `SAMBANOVA_API_KEY` | facultatif : https://cloud.sambanova.ai — la console demande désormais un moyen de paiement (`SAMBANOVA_MODEL`) |
 | `OPENROUTER_API_KEY` | conseillé, gratuit sans carte : https://openrouter.ai/keys — modèles `…:free` (Nemotron 3 Ultra, Gemma 4 par défaut), 50 requêtes/jour au total (`OPENROUTER_MODEL`) |
 | `MISTRAL_API_KEY`, `NVIDIA_API_KEY` | facultatifs, en fin de file |
 | `LLM_ORDER` | facultatif : ordre des fournisseurs, ex. `gemini,zai,cloudflare,groq` |

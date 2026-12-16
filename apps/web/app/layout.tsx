@@ -1,24 +1,8 @@
-import type { Metadata, Viewport } from "next";
-import "./globals.css";
-import "./title.css";
-import "./game.css";
+import type { Metadata } from "next";
+import "./studio.css";
 
-export const metadata: Metadata = {
-  title: "PRESS HIRE",
-  robots: { index: false, follow: false },
-};
+export const metadata: Metadata = { title: "PRESS HIRE · studio", robots: { index: false, follow: false } };
 
-export const viewport: Viewport = {
-  width: "device-width",
-  initialScale: 1,
-  viewportFit: "cover",
-  themeColor: "#0a0b1e",
-};
-
-export default function RootLayout({ children }: { children: React.ReactNode }) {
-  return (
-    <html lang="fr">
-      <body>{children}</body>
-    </html>
-  );
+export default function StudioLayout({ children }: { children: React.ReactNode }) {
+  return children;
 }

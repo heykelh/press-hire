@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { AGENT_VERSION, describeLlms, chain, EXAMPLE_BRIEF, EXAMPLE_BRIEF_ARCADE, EXAMPLE_JOB, generate, IdeaOptions, llmsFromEnv, type GenerateEvent, type Llm } from "@press-hire/agent";
+import { AGENT_VERSION, describeLlms, chain, generate, IdeaOptions, llmsFromEnv, type GenerateEvent } from "@press-hire/agent";
+import { mockLlm } from "@/lib/mock-llm";
 import { recentDesign, saveCartridge } from "@/lib/cartridges";
 import { ntfy } from "@/lib/notify";
 import { dbConfigured } from "@/lib/db";
@@ -23,30 +24,6 @@ const Input = z.object({
   idea: IdeaOptions.optional(),
 }).refine((x) => x.mode !== "idea" || !!x.idea, { message: "idée manquante", path: ["idea"] });
 
-/** Modèle simulé pour les tests de bout en bout (PRESS_HIRE_MOCK_LLM=1), jamais en production. */
-function mockLlm(company?: string, job?: string): Llm {
-  return {
-    name: "modèle simulé",
-    async complete(_system, _user, opts) {
-      await new Promise((r) => setTimeout(r, 300));
-      if (opts?.task === "analyze") return JSON.stringify({ ...EXAMPLE_JOB, ...(company ? { company } : {}), ...(job ? { jobTitle: job } : {}) });
-      if (opts?.task === "pitch")
-        return JSON.stringify({
-          choice: 1, why: "simulé", title: "OPÉRATION TEST", hook: "Une accroche simulée pour les tests de bout en bout.",
-          runningGag: "La machine à café qui fait des bruits de modem.",
-          levels: [{ order: 1, angle: "Un vrai objet du métier.", twist: "La règle change." }],
-          boss: { name: "Le Boss Simulé", phases: [{ intro: "Il attaque." }, { intro: "Il change de forme." }] },
-        });
-      if (opts?.task === "critique")
-        return JSON.stringify({ scores: { accuracy: 8, pedagogy: 8, fun: 9, wow: 8 }, levels: [], global: ["Ajouter un exemple de MFA."] });
-      const b = JSON.parse(JSON.stringify(EXAMPLE_BRIEF_ARCADE));
-      if (company) b.target.company.name = company;
-      if (job) b.target.job.title = job;
-      void EXAMPLE_BRIEF;
-      return JSON.stringify(b);
-    },
-  };
-}
 
 export async function POST(req: Request) {
   const session = await getSession();

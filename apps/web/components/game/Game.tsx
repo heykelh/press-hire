@@ -34,7 +34,9 @@ function sendTrack(slug: string, kind: string, detail?: string) {
   try {
     let sid = sessionStorage.getItem("ph_sid");
     if (!sid) { sid = Math.random().toString(36).slice(2, 12); sessionStorage.setItem("ph_sid", sid); }
-    const body = JSON.stringify({ slug, kind, sid, detail });
+    // lien par recruteur : ?r=code dans l'adresse du jeu
+    const ref = new URLSearchParams(window.location.search).get("r") ?? undefined;
+    const body = JSON.stringify({ slug, kind, sid, detail, ref: ref && /^[a-z0-9]{4,8}$/.test(ref) ? ref : undefined });
     if (!navigator.sendBeacon?.("/api/track", new Blob([body], { type: "application/json" })))
       void fetch("/api/track", { method: "POST", body, headers: { "content-type": "application/json" }, keepalive: true });
   } catch {
@@ -259,6 +261,7 @@ export default function Game({ c, track = false, badge = true }: { c: Cartridge;
       if (extend) { chip.current?.jingle("oneup"); fx.pop("1UP !", true); }
       setExtendWon(extend);
       chip.current?.jingle("boss");
+      trackOnce("boss");
       setPhase({ k: "bossIntro" });
     }
     else setPhase({ k: "ending" });

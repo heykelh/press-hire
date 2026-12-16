@@ -12,8 +12,10 @@ export interface CallOpts {
   /** étape du pipeline (analyze, write, critique, revise, repair) : utile aux modèles simulés et aux journaux */
   task?: string;
   temperature?: number;
-  /** heure limite (ms epoch) : aucun appel, nouvel essai ni attente ne la dépasse */
+  /** heure limite (ms epoch) : aucun appel, nouvel essai ni attente ne la depasse */
   deadline?: number;
+  /** appels en parallèle : décale le fournisseur de départ pour répartir la charge (quotas par minute) */
+  spread?: number;
 }
 
 export interface Llm {
@@ -39,10 +41,10 @@ export class LlmError extends Error {
 /** Estimation grossière du nombre de jetons (français + JSON : environ 3,2 caractères par jeton). */
 export const estimateTokens = (s: string) => Math.ceil(s.length / 3.2);
 /** Sortie minimale à réserver selon l'étape. */
-const MIN_OUT: Record<string, number> = { write: 7000, revise: 7000, repair: 7000, analyze: 1800, pitch: 1500, critique: 1200, check: 800 };
+const MIN_OUT: Record<string, number> = { write: 7000, revise: 7000, repair: 7000, frame: 4000, piece: 2200, analyze: 1800, pitch: 1500, critique: 1200, check: 800 };
 /** Étapes courtes où l'on préfère le fournisseur le plus rapide. */
-const SMALL_TASKS = new Set(["analyze", "pitch", "critique", "check"]);
-const BIG_TASKS = new Set(["write", "repair", "revise"]);
+const SMALL_TASKS = new Set(["analyze", "pitch", "critique", "check", "piece"]);
+const BIG_TASKS = new Set(["write", "repair", "revise", "frame"]);
 /** famille d'un fournisseur (« Gemini gemini-flash-latest » → « Gemini ») : même serveur, mêmes surcharges */
 const family = (name: string) => name.split(" ")[0]!;
 
@@ -277,7 +279,10 @@ export function chain(llms: Llm[], onFallback?: (from: string, err: string) => v
       const now = Date.now();
       const small = SMALL_TASKS.has(opts?.task ?? "");
       const down = (l: Llm) => Number((tripped.get(l.name) ?? 0) > now);
-      const order = [...llms].sort((a, b) => down(a) - down(b) || (small ? Number(!!b.fast) - Number(!!a.fast) : 0));
+      const sorted = [...llms].sort((a, b) => down(a) - down(b) || (small ? Number(!!b.fast) - Number(!!a.fast) : 0));
+      // appels en parallèle : chacun commence par un modèle différent (les quotas par minute sont par modèle)
+      const k = opts?.spread ? opts.spread % Math.max(1, sorted.filter((l) => !down(l)).length || sorted.length) : 0;
+      const order = k ? [...sorted.slice(k), ...sorted.slice(0, k)] : sorted;
       let last: unknown;
       const overloaded = new Set<string>();
       for (const [k, l] of order.entries()) {

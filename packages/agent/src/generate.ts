@@ -14,12 +14,14 @@ import { fetchOffer, mergeOffer, type Offer } from "./offer";
 import { companyText, researchCompany, type CompanyFacts } from "./company";
 import { coerceToSchema } from "./coerce";
 import { explainIssue, explainIssues } from "./explain";
+import { candidateBlock, cartridgeProfile, extractProfile, matchProfile, offerFromProfile, type CvProfile, type WhyMe } from "./profile";
+import { assemble as placePieces, imposePlan, FRAME_TASK, frameSchemaText, missingPieces, piecesToRewrite, writePieces } from "./compose";
 import { designBrief } from "./design";
 import { PACKS } from "./packs";
 import { PITCH_SYSTEM, Pitch, pitchPrompt, pitchText } from "./pitch";
 import { planGame, planSummary, type GamePlan, type Recent } from "./plan";
 import {
-  CRITIC_SYSTEM, Critique, SYSTEM_PROMPT, analyzePrompt, criticPrompt, needsRevision, repairPrompt, revisePrompt, userPrompt,
+  CRITIC_SYSTEM, Critique, FRAME_SYSTEM, SYSTEM_PROMPT, analyzePrompt, criticPrompt, needsRevision, repairPrompt, revisePrompt, userPrompt,
   type Critique as CritiqueT,
 } from "./prompt";
 
@@ -32,9 +34,13 @@ export interface GenerateInput {
   contact?: { name: string; role?: string };
   /** mode idée : le jeu part d'une idée et d'options, sans offre d'emploi */
   idea?: IdeaOptions;
+  /** mode CV : le jeu raconte le parcours du candidat (et, si une offre est fournie, pourquoi il est fait pour ce poste) */
+  cv?: { text: string; showContact?: boolean };
 }
 
 export interface GenerateDeps {
+  /** désactive l'écriture par morceaux (un seul gros appel, comme avant la v0.9) */
+  oneShot?: boolean;
   llm: Llm;
   fetchImpl?: typeof fetch;
   now?: Date;
@@ -154,6 +160,27 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
   const minutes = Math.round(budget / 6000) / 10;
 
   const idea = input.idea;
+  /* 0. mode CV : la fiche profil vérifiée (chaque fait est retrouvé dans le CV) */
+  let cvProfile: CvProfile | undefined;
+  let whyMe: WhyMe = [];
+  const hasOffer = !!(input.offerUrl || (input.offerText && input.offerText.trim().length > 200));
+  if (input.cv) {
+    yield { type: "step", message: "Lecture du CV : parcours, compétences, ce que tu as appris (chaque fait est vérifié dans le CV)…" };
+    try {
+      const v = await extractProfile(deps.llm, input.cv.text);
+      cvProfile = v.profile;
+      yield { type: "step", message: `Profil vérifié : ${cvProfile.experiences.length} étapes de parcours, ${cvProfile.skills.length} compétences, ${cvProfile.transferable.length} compétences transférables.` };
+      if (v.dropped.length) yield { type: "warn", message: `Écarté car introuvable dans le CV : ${v.dropped.slice(0, 4).join(" ; ")}${v.dropped.length > 4 ? "…" : ""}` };
+    } catch (e) {
+      yield { type: "fail", message: timeUp(e) ? "Temps maximal atteint pendant la lecture du CV. Relance dans quelques minutes." : (e as Error).message };
+      return;
+    }
+    if (!hasOffer) {
+      input = { ...input, offerText: offerFromProfile(cvProfile), jobTitle: input.jobTitle || cvProfile.headline || undefined, company: input.company };
+      yield { type: "step", message: "Pas d'offre visée : le jeu présente ton profil et les postes qu'il vise." };
+    }
+    input = { ...input, notes: [input.notes, candidateBlock(cvProfile, [])].filter(Boolean).join("\n\n") };
+  }
   /* 1. l'offre (ou l'idée) */
   let fetched: Offer | null = null;
   if (idea) yield { type: "step", message: "Mode idée : pas d'offre à lire, on part de ton idée et de tes options." };
@@ -208,6 +235,13 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
   } catch (e) {
     yield { type: "warn", message: `Analyse impossible (${(e as Error).message.slice(0, 120)}) : écriture directe depuis ${idea ? "l'idée" : "l'offre"}.` };
   }
+  if (cvProfile && job && hasOffer) {
+    yield { type: "step", message: "Correspondance : chaque exigence du poste face aux preuves de ton CV…" };
+    whyMe = await matchProfile(deps.llm, cvProfile, job);
+    const n = (k: string) => whyMe.filter((w) => w.status === k).length;
+    yield { type: "step", message: `Pourquoi toi : ${n("proven")} exigence(s) prouvée(s), ${n("partial")} en partie, ${n("gap")} à développer (dit honnêtement).` };
+    input = { ...input, notes: [input.notes?.split("MODE CV — ")[0]?.trim(), candidateBlock(cvProfile, whyMe)].filter(Boolean).join("\n\n") };
+  }
   let requirements: ReturnType<typeof requirementsFromJob> | undefined;
   if (job) {
     yield {
@@ -259,23 +293,65 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
     concept: pitch ? pitchText(pitch) : undefined,
     companyFacts: companyBlock,
   });
-  const writeSize = estimateTokens(SYSTEM_PROMPT) + estimateTokens(user);
-  yield { type: "step", message: `Écriture du jeu par ${chainHead(deps.llm, "write", writeSize)}… (la plus longue étape)` };
-  let reply: string;
-  try {
-    reply = await deps.llm.complete(SYSTEM_PROMPT, user, { task: "write" });
-  } catch (e) {
-    yield {
-      type: "fail",
-      message: timeUp(e)
-        ? `Temps maximal atteint (${minutes} min) avant la fin de l'écriture : les modèles gratuits étaient surchargés ou trop lents. Relance dans quelques minutes.`
-        : (e as Error).message,
-    };
-    return;
-  }
-
   let slug: string | null = null;
   const days = plan?.levels.map((l) => l.day);
+  const pieceName = (p: { kind: "level" | "phase"; index: number; type: string }) =>
+    `${p.kind === "level" ? `niveau ${p.index + 1}` : `boss phase ${p.index + 1}`} (${MECH_FR[p.type] ?? p.type})`;
+  const tooSlow = `Temps maximal atteint (${minutes} min) avant la fin de l'écriture : les modèles gratuits étaient surchargés ou trop lents. Relance dans quelques minutes.`;
+
+  // Écriture par morceaux (quand un plan existe) : un cadre, puis un petit appel par mini-jeu, en parallèle.
+  // Chaque appel tient dans les quotas gratuits ; l'ancien appel d'un seul bloc ne sert plus qu'en secours.
+  let reply: string | undefined;
+  let composed = false;
+  if (plan && !deps.oneShot) {
+    const frameUser = userPrompt({
+      offer, job, plan, requirements, company: input.company, jobTitle: input.jobTitle, notes: input.notes,
+      idea: idea ? { rules: ideaWriteRules(idea) } : undefined,
+      design: designBrief({ format: plan.format, mechanics: [], bossArchetype: plan.boss?.archetype }),
+      concept: pitch ? pitchText(pitch) : undefined,
+      companyFacts: companyBlock,
+      schema: frameSchemaText(),
+      task: FRAME_TASK,
+    });
+    const size = estimateTokens(FRAME_SYSTEM) + estimateTokens(frameUser);
+    yield { type: "step", message: `Écriture 1/2 : le cadre du jeu (histoire, variables, niveaux) par ${chainHead(deps.llm, "frame", size)}…` };
+    try {
+      const raw = await deps.llm.complete(FRAME_SYSTEM, frameUser, { task: "frame" });
+      let frame = repairBrief(parseJsonReply(raw)) as Obj;
+      frame = applyPlan(frame, requirements, days, {
+        days: true,
+        skin: plan.forcedSkin ? plan.skin : undefined,
+        scene: plan.forcedScene ? plan.scene : undefined,
+        plan,
+      });
+      // le cadre ne porte que le type des mini-jeux : on impose ceux du plan (variété garantie, sans appel en plus)
+      imposePlan(frame, plan);
+      const todo = missingPieces(frame);
+      if (todo.length) {
+        yield { type: "step", message: `Écriture 2/2 : ${todo.length} mini-jeux en parallèle — ${todo.map(pieceName).join(", ")}…` };
+        const done = await writePieces(deps.llm, frame, todo, { job, plan, companyFacts: companyBlock, candidate: cvProfile ? candidateBlock(cvProfile, whyMe) : undefined });
+        const ok = done.filter((d) => !("error" in d.result)).length;
+        for (const d of done) if ("error" in d.result) yield { type: "warn", message: `${pieceName(d)} : ${d.result.error.slice(0, 140)}` };
+        yield { type: "step", message: `${ok}/${done.length} mini-jeux écrits.` };
+        frame = placePieces(frame, done);
+      }
+      composed = true;
+      reply = JSON.stringify(frame);
+    } catch (e) {
+      if (timeUp(e)) { yield { type: "fail", message: tooSlow }; return; }
+      yield { type: "warn", message: `Cadre impossible (${(e as Error).message.slice(0, 140)}) : écriture d'un seul bloc.` };
+    }
+  }
+  if (reply === undefined) {
+    const writeSize = estimateTokens(SYSTEM_PROMPT) + estimateTokens(user);
+    yield { type: "step", message: `Écriture du jeu par ${chainHead(deps.llm, "write", writeSize)}… (la plus longue étape)` };
+    try {
+      reply = await deps.llm.complete(SYSTEM_PROMPT, user, { task: "write" });
+    } catch (e) {
+      yield { type: "fail", message: timeUp(e) ? tooSlow : (e as Error).message };
+      return;
+    }
+  }
 
   /** Texte du modèle → cartouche valide (corrections automatiques, tours de correction, équilibrage de secours). */
   async function* toCartridge(text: string, repairs: number): AsyncGenerator<GenerateEvent, { cartridge?: Cartridge; issues: Issue[]; brief?: Obj; attempts: number }> {
@@ -356,6 +432,15 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
       }
       if (attempt === repairs || elapsed() > budget * 0.85) break;
       const n = errorsOf(issues).length;
+      // écriture par morceaux : si seuls des mini-jeux sont en cause, on ne réécrit que ceux-là (petits appels)
+      const targeted = composed && lastBrief ? piecesToRewrite(issues, lastBrief) : null;
+      if (targeted && lastBrief) {
+        yield { type: "step", message: `Réécriture ciblée de ${targeted.length} mini-jeu${targeted.length > 1 ? "x" : ""} (${targeted.map(pieceName).join(", ")}) — tour ${attempt + 1}/${repairs}…` };
+        const done = await writePieces(deps.llm, lastBrief, targeted, { job, plan, companyFacts: companyBlock, candidate: cvProfile ? candidateBlock(cvProfile, whyMe) : undefined });
+        for (const d of done) if ("error" in d.result) yield { type: "warn", message: `${pieceName(d)} : ${d.result.error.slice(0, 140)}` };
+        briefText = JSON.stringify(placePieces(lastBrief, done));
+        continue;
+      }
       yield { type: "step", message: `${n} correction${n > 1 ? "s" : ""} demandée${n > 1 ? "s" : ""} au modèle (tour ${attempt + 1}/${repairs})…` };
       try {
         briefText = await deps.llm.complete(SYSTEM_PROMPT, `${user}\n\n${repairPrompt(briefText, errorsOf(issues))}`, { task: "repair" });
@@ -458,6 +543,15 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
     }
   }
 
+  if (cvProfile && best.cartridge) {
+    best.cartridge = {
+      ...best.cartridge,
+      profile: cartridgeProfile(cvProfile, whyMe, {
+        showContact: !!input.cv?.showContact,
+        target: hasOffer ? { job: (job?.jobTitle ?? input.jobTitle ?? "").slice(0, 120), company: (job?.company ?? input.company ?? "").slice(0, 120) } : undefined,
+      }),
+    };
+  }
   yield {
     type: "done",
     cartridge: best.cartridge!,

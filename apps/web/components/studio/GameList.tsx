@@ -79,6 +79,7 @@ function GameRow({ g }: { g: Row }) {
       <td>
         <div className="st-actions">
           <a className="st-btn small" href={`/studio/apercu/${g.slug}`} target="_blank" rel="noopener">{g.status === "live" ? "JOUER" : "APERÇU"}</a>
+          {g.status === "live" && <a className="st-btn small" href={`/studio/liens/${g.slug}`}>LIENS RECRUTEURS</a>}
           {g.status === "live" ? (
             <>
               <button className="st-btn small blue" onClick={() => navigator.clipboard.writeText(url).then(() => setMsg({ ok: true, text: "Lien copié : " + url }))}>LIEN</button>

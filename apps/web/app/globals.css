@@ -119,3 +119,5 @@ ol.levels li { margin: 8px 0; }
 .demo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 24px; }
 .demo-grid figcaption { font-family: "Pixelify Sans", sans-serif; font-size: 15px; margin-top: 8px; line-height: 1.4; }
 .demo-grid figcaption a { font-family: "Press Start 2P", monospace; font-size: 9px; }
+
+button.btn8 { font-family: inherit; cursor: pointer; }

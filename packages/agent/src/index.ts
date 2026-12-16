@@ -13,3 +13,4 @@ export * from "./pitch";
 export * from "./company";
 export * from "./explain";
 export * from "./version";
+export * from "./profile";
