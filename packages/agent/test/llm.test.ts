@@ -54,7 +54,7 @@ describe("fiabilité des modèles", () => {
     expect(names).toEqual([
       "Gemini gemini-flash-latest", "Gemini gemini-flash-lite-latest",
       "Qwen qwen-plus", "Qwen qwen-flash",
-      "Groq openai/gpt-oss-120b", "Groq llama-3.3-70b-versatile",
+      "Groq openai/gpt-oss-120b", "Groq openai/gpt-oss-20b",
       "Mistral mistral-small-latest",
     ]);
     expect(llmsFromEnv({ GEMINI_API_KEY: "g", DASHSCOPE_API_KEY: "w", LLM_ORDER: "qwen" }).map((l) => l.name)).toEqual(["Qwen qwen-plus", "Qwen qwen-flash"]);

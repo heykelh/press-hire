@@ -20,7 +20,7 @@ export interface Offer {
 }
 
 const MAX_TEXT = 14000;
-const MIN_TEXT = 500;
+export const MIN_TEXT = 500;
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", rsquo: "’", lsquo: "‘", eacute: "é", egrave: "è", agrave: "à", ccedil: "ç", ecirc: "ê", ocirc: "ô", icirc: "î", ucirc: "û", laquo: "«", raquo: "»", hellip: "…", ndash: "–", mdash: "—" };
 

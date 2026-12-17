@@ -116,3 +116,59 @@ describe("écriture par morceaux", () => {
     expect(calls).toContain("write");
   });
 });
+
+describe("relais entre requêtes (Vercel coupe à 300 s)", () => {
+  it("passe la main quand le temps manque, puis reprend sans refaire l'analyse, le concept ni le plan", async () => {
+    const full = clone(EXAMPLE_BRIEF_ARCADE);
+    const calls: string[] = [];
+    const llm = { name: "m", async complete(_s: string, user: string, o?: any) {
+      calls.push(o?.task);
+      if (o?.task === "analyze") return JSON.stringify(EXAMPLE_JOB);
+      if (o?.task === "pitch") return "{}";
+      if (o?.task === "frame") return JSON.stringify(frameOf(full));
+      const type = user.match(/MINI-JEU À ÉCRIRE : "(\w+)"/)![1]!;
+      return JSON.stringify(pieceOfType(type));
+    } };
+    const memo: Record<string, unknown> = {};
+    const run = async (budgetMs: number, relay: number) => {
+      const events: GenerateEvent[] = [];
+      for await (const e of generate({ offerText: "Analyste SOC. ".repeat(40) }, { llm, now: new Date("2026-12-17"), rand: Math.random, skipCritique: true, memo, relay, budgetMs })) events.push(e);
+      return events;
+    };
+    // 1re requête : moins de 110 s restantes avant le cadre → relais
+    const first = await run(100_000, 0);
+    expect(first.at(-1)!.type).toBe("pause");
+    const planBefore = JSON.stringify(memo.plan);
+    // 2e requête : du temps neuf, on reprend là où on s'était arrêté
+    const second = await run(240_000, 1);
+    const last = second.at(-1)!;
+    if (last.type === "fail") throw new Error(last.message);
+    expect(last.type).toBe("done");
+    expect(calls.filter((c) => c === "analyze")).toHaveLength(1);
+    expect(calls.filter((c) => c === "pitch")).toHaveLength(1);
+    expect(JSON.stringify(memo.plan)).toBe(planBefore);
+  });
+
+  it("ne réécrit pas les mini-jeux déjà écrits lors d'une requête précédente", async () => {
+    const full = clone(EXAMPLE_BRIEF_ARCADE);
+    let pieces = 0;
+    const llm = { name: "m", async complete(_s: string, user: string, o?: any) {
+      if (o?.task === "analyze") return JSON.stringify(EXAMPLE_JOB);
+      if (o?.task === "pitch") return "{}";
+      if (o?.task === "frame") return JSON.stringify(frameOf(full));
+      pieces++;
+      const type = user.match(/MINI-JEU À ÉCRIRE : "(\w+)"/)![1]!;
+      return JSON.stringify(pieceOfType(type));
+    } };
+    const memo: Record<string, unknown> = {};
+    for await (const _ of generate({ offerText: "Analyste SOC. ".repeat(40) }, { llm, now: new Date("2026-12-17"), rand: () => 0.3, skipCritique: true, memo, relay: 0, budgetMs: 240_000 })) void _;
+    const total = pieces;
+    // on rejoue avec le même relais : tout est déjà là, aucun mini-jeu n'est redemandé
+    pieces = 0;
+    let last: GenerateEvent | undefined;
+    for await (const e of generate({ offerText: "Analyste SOC. ".repeat(40) }, { llm, now: new Date("2026-12-17"), rand: () => 0.3, skipCritique: true, memo, relay: 1, budgetMs: 240_000 })) last = e;
+    expect(total).toBeGreaterThan(0);
+    expect(pieces).toBe(0);
+    expect(last?.type).toBe("done");
+  });
+});

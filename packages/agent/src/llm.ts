@@ -266,8 +266,16 @@ export const nvidia = (apiKey: string, model = "meta/llama-3.3-70b-instruct") =>
 
 /** Fournisseurs tombés récemment (mémoire de l'instance) : ils passent en fin de file. */
 const tripped = new Map<string, number>();
+/**
+ * Fournisseurs morts pour de bon (clé refusée, paiement exigé, modèle retiré) : 401, 402, 403, 404, 410.
+ * Ils ne reviennent pas d'eux-mêmes : écartés jusqu'au prochain redémarrage du serveur, sans encombrer le journal.
+ */
+const dead = new Map<string, string>();
+const PERMANENT = new Set([401, 402, 403, 404, 410]);
+/** fournisseurs écartés pour de bon, avec la raison (affichée au début de chaque génération) */
+export const deadLlms = () => [...dead.entries()];
 const TRIP_MS = 5 * 60_000;
-export const resetBreaker = () => tripped.clear();
+export const resetBreaker = () => { tripped.clear(); dead.clear(); };
 
 /** Essaie chaque fournisseur jusqu'au premier qui répond ; ceux qui viennent d'échouer passent en dernier. */
 export function chain(llms: Llm[], onFallback?: (from: string, err: string) => void): Llm & { members: Llm[] } {
@@ -282,7 +290,9 @@ export function chain(llms: Llm[], onFallback?: (from: string, err: string) => v
       const sorted = [...llms].sort((a, b) => down(a) - down(b) || (small ? Number(!!b.fast) - Number(!!a.fast) : 0));
       // appels en parallèle : chacun commence par un modèle différent (les quotas par minute sont par modèle)
       const k = opts?.spread ? opts.spread % Math.max(1, sorted.filter((l) => !down(l)).length || sorted.length) : 0;
-      const order = k ? [...sorted.slice(k), ...sorted.slice(0, k)] : sorted;
+      const alive = sorted.filter((l) => !dead.has(l.name));
+      const pool = alive.length ? alive : sorted;
+      const order = k ? [...pool.slice(k % pool.length), ...pool.slice(0, k % pool.length)] : pool;
       let last: unknown;
       const overloaded = new Set<string>();
       for (const [k, l] of order.entries()) {
@@ -318,6 +328,12 @@ export function chain(llms: Llm[], onFallback?: (from: string, err: string) => v
           if ([503, 529].includes((e as LlmError).status ?? 0)) overloaded.add(family(l.name));
           last = e;
           tripped.set(l.name, Date.now() + TRIP_MS);
+          if (PERMANENT.has((e as LlmError).status ?? 0)) {
+            // annoncé une seule fois, puis plus jamais essayé
+            dead.set(l.name, (e as Error).message);
+            onFallback?.(l.name, `${(e as Error).message} — écarté pour de bon (retire ou corrige cette clé)`);
+            continue;
+          }
           onFallback?.(l.name, (e as Error).message);
         }
       }
@@ -363,7 +379,7 @@ export function llmsFromEnv(env: Record<string, string | undefined> = process.en
       : [],
     zai: env.ZAI_API_KEY ? list(env.ZAI_MODEL, ["glm-4.7-flash"]).map((m) => zai(env.ZAI_API_KEY!, m)) : [],
     qwen: qwenKey ? list(env.QWEN_MODEL, ["qwen-plus", "qwen-flash"]).map((m) => qwen(qwenKey, m, env.QWEN_BASE_URL || undefined)) : [],
-    groq: env.GROQ_API_KEY ? list(env.GROQ_MODEL, ["openai/gpt-oss-120b", "llama-3.3-70b-versatile"]).map((m) => groq(env.GROQ_API_KEY!, m, groqTpm)) : [],
+    groq: env.GROQ_API_KEY ? list(env.GROQ_MODEL, ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]).map((m) => groq(env.GROQ_API_KEY!, m, groqTpm)) : [],
     sambanova: env.SAMBANOVA_API_KEY ? list(env.SAMBANOVA_MODEL, ["DeepSeek-V3.1", "gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"]).map((m) => sambanova(env.SAMBANOVA_API_KEY!, m)) : [],
     openrouter: env.OPENROUTER_API_KEY
       ? list(env.OPENROUTER_MODEL, ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-26b-a4b-it:free"]).map((m) => openrouter(env.OPENROUTER_API_KEY!, m))

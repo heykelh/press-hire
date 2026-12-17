@@ -10,12 +10,12 @@ import { applyPlan, autoBalance, assemble, fixRequirements, repairBrief } from "
 import { ANALYZE_SYSTEM, JobModel, jobSchemaJson, repairJob, requirementsFromJob, type JobModel as Job } from "./job";
 import { chainHead, estimateTokens, parseJsonReply, type CallOpts, type Llm, type LlmError } from "./llm";
 import { IDEA_ANALYZE_SYSTEM, analyzeIdeaPrompt, ideaOffer, ideaWriteRules, type IdeaOptions } from "./idea";
-import { fetchOffer, mergeOffer, type Offer } from "./offer";
+import { fetchOffer, mergeOffer, MIN_TEXT, type Offer } from "./offer";
 import { companyText, researchCompany, type CompanyFacts } from "./company";
 import { coerceToSchema } from "./coerce";
 import { explainIssue, explainIssues } from "./explain";
 import { candidateBlock, cartridgeProfile, extractProfile, matchProfile, offerFromProfile, type CvProfile, type WhyMe } from "./profile";
-import { assemble as placePieces, imposePlan, FRAME_TASK, frameSchemaText, missingPieces, piecesToRewrite, writePieces } from "./compose";
+import { assemble as placePieces, imposePlan, LATER, FRAME_TASK, frameSchemaText, missingPieces, piecesToRewrite, writePieces } from "./compose";
 import { designBrief } from "./design";
 import { PACKS } from "./packs";
 import { PITCH_SYSTEM, Pitch, pitchPrompt, pitchText } from "./pitch";
@@ -39,6 +39,13 @@ export interface GenerateInput {
 }
 
 export interface GenerateDeps {
+  /**
+   * Relais entre requêtes (Vercel coupe à 300 s) : chaque étape finie y est rangée et réutilisée à la reprise.
+   * À sérialiser en JSON entre deux requêtes.
+   */
+  memo?: Record<string, unknown>;
+  /** numéro du relais (0 = première requête) ; au-delà de MAX_RELAYS on ne passe plus la main */
+  relay?: number;
   /** désactive l'écriture par morceaux (un seul gros appel, comme avant la v0.9) */
   oneShot?: boolean;
   llm: Llm;
@@ -63,9 +70,13 @@ export type GenerateEvent =
   | { type: "step"; message: string }
   | { type: "warn"; message: string }
   | { type: "done"; cartridge: Cartridge; slug: string; issues: Issue[]; attempts: number; scores?: Scores; job?: Job; plan?: string[] }
-  | { type: "fail"; message: string; issues?: Issue[] };
+  | { type: "fail"; message: string; issues?: Issue[] }
+  /** le temps de cette requête est presque écoulé : l'état est dans deps.memo, relancer avec lui pour continuer */
+  | { type: "pause"; message: string };
 
 type Obj = Record<string, unknown>;
+/** nombre de relais entre requêtes (chaque requête Vercel dure au plus 300 s) */
+export const MAX_RELAYS = 3;
 const pick = (o: unknown, ...path: string[]): string | undefined => {
   let cur: unknown = o;
   for (const k of path) cur = cur && typeof cur === "object" ? (cur as Obj)[k] : undefined;
@@ -158,16 +169,24 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
   deps = { ...deps, llm: { ...base, name: base.name, complete: (s: string, u: string, o?: CallOpts) => base.complete(s, u, { ...o, deadline }) } as typeof base };
   const timeUp = (e: unknown) => (e as LlmError)?.expired === true;
   const minutes = Math.round(budget / 6000) / 10;
+  const memo = deps.memo ?? {};
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(memo, k);
+  const left = () => deadline - Date.now();
+  /** on peut encore passer la main à une nouvelle requête */
+  const canRelay = (deps.relay ?? 0) < MAX_RELAYS && !!deps.memo;
+  const pauseMsg = (what: string) => `Relais ${(deps.relay ?? 0) + 1}/${MAX_RELAYS} : ${what} — on continue dans une nouvelle requête (tout ce qui est fait est gardé).`;
 
   const idea = input.idea;
   /* 0. mode CV : la fiche profil vérifiée (chaque fait est retrouvé dans le CV) */
   let cvProfile: CvProfile | undefined;
   let whyMe: WhyMe = [];
-  const hasOffer = !!(input.offerUrl || (input.offerText && input.offerText.trim().length > 200));
+  // même seuil que la lecture de l'offre : un texte plus court n'est pas une offre exploitable
+  const hasOffer = !!(input.offerUrl || (input.offerText && input.offerText.trim().length >= MIN_TEXT));
   if (input.cv) {
     yield { type: "step", message: "Lecture du CV : parcours, compétences, ce que tu as appris (chaque fait est vérifié dans le CV)…" };
     try {
-      const v = await extractProfile(deps.llm, input.cv.text);
+      const v = has("profile") ? { profile: memo.profile as CvProfile, dropped: [] as string[] } : await extractProfile(deps.llm, input.cv.text);
+      memo.profile = v.profile;
       cvProfile = v.profile;
       yield { type: "step", message: `Profil vérifié : ${cvProfile.experiences.length} étapes de parcours, ${cvProfile.skills.length} compétences, ${cvProfile.transferable.length} compétences transférables.` };
       if (v.dropped.length) yield { type: "warn", message: `Écarté car introuvable dans le CV : ${v.dropped.slice(0, 4).join(" ; ")}${v.dropped.length > 4 ? "…" : ""}` };
@@ -176,8 +195,15 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
       return;
     }
     if (!hasOffer) {
-      input = { ...input, offerText: offerFromProfile(cvProfile), jobTitle: input.jobTitle || cvProfile.headline || undefined, company: input.company };
-      yield { type: "step", message: "Pas d'offre visée : le jeu présente ton profil et les postes qu'il vise." };
+      const short = input.offerText?.trim();
+      // un texte d'offre trop court pour être analysé seul reste une indication précieuse : on le garde en tête
+      input = { ...input, offerText: [short ? `Poste visé : ${short}` : "", offerFromProfile(cvProfile)].filter(Boolean).join("\n\n"), jobTitle: input.jobTitle || cvProfile.headline || undefined, company: input.company };
+      yield {
+        type: "step",
+        message: short
+          ? "Texte de l'offre trop court pour une analyse complète : le jeu présente ton profil, orienté vers ce poste (colle l'offre entière pour un « pourquoi moi » détaillé)."
+          : "Pas d'offre visée : le jeu présente ton profil et les postes qu'il vise.",
+      };
     }
     input = { ...input, notes: [input.notes, candidateBlock(cvProfile, [])].filter(Boolean).join("\n\n") };
   }
@@ -187,7 +213,9 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
   else if (input.offerUrl) {
     yield { type: "step", message: "Lecture de la page de l'offre…" };
     try {
-      fetched = await fetchOffer(input.offerUrl, deps.fetchImpl);
+      const f = has("fetched") ? (memo.fetched as Awaited<ReturnType<typeof fetchOffer>>) : await fetchOffer(input.offerUrl, deps.fetchImpl);
+      memo.fetched = f;
+      fetched = f;
       yield { type: "step", message: fetched.source === "jsonld" ? "Offre lue (données structurées de la page)." : `Page lue : ${fetched.text.length} caractères de texte.` };
     } catch (e) {
       yield { type: "warn", message: `Page illisible : ${(e as Error).message}` };
@@ -213,7 +241,8 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
   const companyName = input.company || offer.company;
   if (!idea && deps.research !== false && companyName) {
     yield { type: "step", message: `Fiche entreprise : recherche de faits publics sur « ${companyName} » (Wikipédia, site officiel)…` };
-    company = await researchCompany(companyName, { companyUrl: offer.companyUrl, fetchImpl: deps.fetchImpl }).catch(() => null);
+    company = has("company") ? (memo.company as CompanyFacts | null) : await researchCompany(companyName, { companyUrl: offer.companyUrl, fetchImpl: deps.fetchImpl }).catch(() => null);
+    memo.company = company;
     yield company
       ? { type: "step", message: `Fiche entreprise : ${company.sources.map((s) => (s.kind === "wikipedia" ? "Wikipédia" : "site officiel")).join(" + ")}.` }
       : { type: "warn", message: `Aucune source fiable sur « ${companyName} » : pas de clin d'œil à l'entreprise (rien n'est inventé).` };
@@ -225,7 +254,8 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
     type: "step",
     message: idea ? "Analyse de l'idée : actions du héros, vrais objets du thème, notions à apprendre, grand méchant…" : "Analyse du poste : missions, documents manipulés, indicateurs, pièges…",
   };
-  try {
+  if (has("job")) job = (memo.job as Job | null) ?? undefined;
+  else try {
     const raw = idea
       ? await deps.llm.complete(IDEA_ANALYZE_SYSTEM, analyzeIdeaPrompt(idea, jobSchemaJson()), { task: "analyze", temperature: 0.5 })
       : await deps.llm.complete(ANALYZE_SYSTEM, analyzePrompt(offer, input, jobSchemaJson()), { task: "analyze", temperature: 0.3 });
@@ -235,9 +265,11 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
   } catch (e) {
     yield { type: "warn", message: `Analyse impossible (${(e as Error).message.slice(0, 120)}) : écriture directe depuis ${idea ? "l'idée" : "l'offre"}.` };
   }
+  memo.job = job ?? null;
   if (cvProfile && job && hasOffer) {
     yield { type: "step", message: "Correspondance : chaque exigence du poste face aux preuves de ton CV…" };
-    whyMe = await matchProfile(deps.llm, cvProfile, job);
+    whyMe = has("whyMe") ? (memo.whyMe as WhyMe) : await matchProfile(deps.llm, cvProfile, job);
+    memo.whyMe = whyMe;
     const n = (k: string) => whyMe.filter((w) => w.status === k).length;
     yield { type: "step", message: `Pourquoi toi : ${n("proven")} exigence(s) prouvée(s), ${n("partial")} en partie, ${n("gap")} à développer (dit honnêtement).` };
     input = { ...input, notes: [input.notes?.split("MODE CV — ")[0]?.trim(), candidateBlock(cvProfile, whyMe)].filter(Boolean).join("\n\n") };
@@ -256,6 +288,11 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
       ? { levels: idea.levels, mechanics: idea.mechanics, skin: idea.skin, scene: idea.scene, boss: idea.boss, idea: true, difficulty: idea.difficulty }
       : {};
     const variants: GamePlan[] = [];
+    if (has("plan")) {
+      // reprise : le plan et le concept choisis à la requête précédente (le hasard ne doit pas les changer)
+      plan = memo.plan as GamePlan;
+      pitch = (memo.pitch as Pitch | null) ?? undefined;
+    } else {
     for (let k = 0; k < 3; k++)
       variants.push(planGame(job, { ...base, recent: deps.recent, rand: rnd, avoidFormats: variants.map((v) => v.format) }));
     plan = variants[0]!;
@@ -273,6 +310,9 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
       }
     } catch (e) {
       yield { type: "warn", message: `Concept impossible (${(e as Error).message.slice(0, 100)}) : on garde la première variante.` };
+    }
+    memo.plan = plan;
+    memo.pitch = pitch ?? null;
     }
     requirements = requirementsFromJob(job);
     yield {
@@ -314,31 +354,56 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
       task: FRAME_TASK,
     });
     const size = estimateTokens(FRAME_SYSTEM) + estimateTokens(frameUser);
-    yield { type: "step", message: `Écriture 1/2 : le cadre du jeu (histoire, variables, niveaux) par ${chainHead(deps.llm, "frame", size)}…` };
+    // pas assez de temps pour le cadre dans cette requête : on passe la main (tout ce qui précède est gardé)
+    if (!has("frame") && canRelay && left() < 110_000) { yield { type: "pause", message: pauseMsg("on écrit le cadre du jeu") }; return; }
     try {
-      const raw = await deps.llm.complete(FRAME_SYSTEM, frameUser, { task: "frame" });
-      let frame = repairBrief(parseJsonReply(raw)) as Obj;
-      frame = applyPlan(frame, requirements, days, {
-        days: true,
-        skin: plan.forcedSkin ? plan.skin : undefined,
-        scene: plan.forcedScene ? plan.scene : undefined,
-        plan,
-      });
-      // le cadre ne porte que le type des mini-jeux : on impose ceux du plan (variété garantie, sans appel en plus)
-      imposePlan(frame, plan);
+      let frame: Obj;
+      if (has("frame")) frame = structuredClone(memo.frame) as Obj;
+      else {
+        yield { type: "step", message: `Écriture 1/2 : le cadre du jeu (histoire, variables, niveaux) par ${chainHead(deps.llm, "frame", size)}…` };
+        const raw = await deps.llm.complete(FRAME_SYSTEM, frameUser, { task: "frame" });
+        frame = repairBrief(parseJsonReply(raw)) as Obj;
+        frame = applyPlan(frame, requirements, days, {
+          days: true,
+          skin: plan.forcedSkin ? plan.skin : undefined,
+          scene: plan.forcedScene ? plan.scene : undefined,
+          plan,
+        });
+        // le cadre ne porte que le type des mini-jeux : on impose ceux du plan (variété garantie, sans appel en plus)
+        imposePlan(frame, plan);
+        memo.frame = structuredClone(frame);
+      }
       const todo = missingPieces(frame);
-      if (todo.length) {
-        yield { type: "step", message: `Écriture 2/2 : ${todo.length} mini-jeux en parallèle — ${todo.map(pieceName).join(", ")}…` };
-        const done = await writePieces(deps.llm, frame, todo, { job, plan, companyFacts: companyBlock, candidate: cvProfile ? candidateBlock(cvProfile, whyMe) : undefined });
-        const ok = done.filter((d) => !("error" in d.result)).length;
+      const key = (t: { kind: string; index: number }) => `piece:${t.kind}:${t.index}`;
+      // mini-jeux déjà écrits lors d'une requête précédente
+      const kept = todo.filter((t) => has(key(t))).map((t) => ({ ...t, result: memo[key(t)] as { mechanic: Obj; win?: unknown[] } }));
+      const rest = todo.filter((t) => !has(key(t)));
+      if (kept.length) frame = placePieces(frame, kept);
+      if (rest.length) {
+        if (canRelay && left() < 75_000) { yield { type: "pause", message: pauseMsg(`${rest.length} mini-jeux à écrire`) }; return; }
+        yield { type: "step", message: `Écriture 2/2 : ${rest.length} mini-jeux en parallèle${kept.length ? ` (${kept.length} déjà écrits)` : ""} — ${rest.map(pieceName).join(", ")}…` };
+        // on ne lance plus de nouveau mini-jeu quand il ne reste que 50 s : il sera écrit à la requête suivante
+        const done = await writePieces(deps.llm, frame, rest, { job, plan, companyFacts: companyBlock, candidate: cvProfile ? candidateBlock(cvProfile, whyMe) : undefined }, 3, canRelay ? deadline - 50_000 : undefined);
+        for (const d of done) if (!("error" in d.result)) memo[key(d)] = d.result;
+        const late = done.filter((d) => "error" in d.result && (d.result.error === LATER || /temps maximal|trop lent/.test(d.result.error)));
+        const ok = done.filter((d) => !("error" in d.result)).length + kept.length;
+        if (late.length && canRelay) {
+          yield { type: "step", message: `${ok}/${todo.length} mini-jeux écrits.` };
+          yield { type: "pause", message: pauseMsg(`${late.length} mini-jeu${late.length > 1 ? "x" : ""} restant${late.length > 1 ? "s" : ""}`) };
+          return;
+        }
         for (const d of done) if ("error" in d.result) yield { type: "warn", message: `${pieceName(d)} : ${d.result.error.slice(0, 140)}` };
-        yield { type: "step", message: `${ok}/${done.length} mini-jeux écrits.` };
+        yield { type: "step", message: `${ok}/${todo.length} mini-jeux écrits.` };
         frame = placePieces(frame, done);
       }
       composed = true;
       reply = JSON.stringify(frame);
     } catch (e) {
-      if (timeUp(e)) { yield { type: "fail", message: tooSlow }; return; }
+      if (timeUp(e)) {
+        if (canRelay) { yield { type: "pause", message: pauseMsg("le cadre du jeu n'a pas eu le temps d'arriver") }; return; }
+        yield { type: "fail", message: tooSlow };
+        return;
+      }
       yield { type: "warn", message: `Cadre impossible (${(e as Error).message.slice(0, 140)}) : écriture d'un seul bloc.` };
     }
   }
@@ -378,7 +443,8 @@ export async function* generate(input: GenerateInput, deps: GenerateDeps): Async
         const company = idea ? idea.title || job?.company || pick(brief, "design", "title", "fr") || "jeu" : input.company || job?.company || pick(brief, "target", "company", "name") || offer.company || (idea ? "jeu" : "entreprise");
         const title = idea ? idea.hero || job?.jobTitle || ""
           : input.jobTitle || job?.jobTitle || pick(brief, "target", "job", "title") || offer.title || "poste";
-        slug = makeSlug(company, title, deps.rand);
+        slug = (memo.slug as string | undefined) ?? makeSlug(company, title, deps.rand);
+        memo.slug = slug;
       }
       if (Object.keys(brief).length) {
         const r = validateCartridge(assemble(brief, { slug, offerUrl: input.offerUrl, contact: input.contact, now }));

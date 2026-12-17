@@ -84,6 +84,15 @@ est supprimé ; sans source fiable, pas de clin d'œil. Jamais d'avis d'employé
 pour 80 % des étoiles, petites musiques aux moments clés (début, niveau réussi, arrivée du boss, 1UP, game over, record), et **tableau des 10 meilleurs scores de chaque jeu publié** avec 3 initiales (table `scores`,
 route `/api/score` ; tes propres parties connectées au studio ne comptent pas).
 
+### Relais entre requêtes (v0.10.1)
+
+Vercel coupe une requête à 300 s. Quand le temps manque, la génération range ce qui est fait (offre, fiche entreprise,
+analyse, concept, plan, cadre, chaque mini-jeu écrit) dans la table `gen_jobs` et passe la main : le navigateur relance
+aussitôt une requête qui reprend là où on s'était arrêté, avec 5 minutes neuves (3 relais au plus). L'état est effacé à la fin
+et au plus tard 2 heures après ; en mode CV, le texte brut du CV n'y est jamais gardé (seule la fiche vérifiée).
+Les fournisseurs morts pour de bon (401, 402, 403, 404, 410 : clé refusée, paiement exigé, modèle retiré) sont écartés
+jusqu'au redémarrage du serveur, et le journal n'affiche chaque alerte de repli qu'une fois.
+
 ### Mode CV (v0.10) — page publique `/cv`
 
 N'importe quel visiteur envoie son CV (PDF, Word ou texte collé) et, s'il le veut, l'offre visée. Il reçoit un jeu qui raconte son

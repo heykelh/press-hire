@@ -235,13 +235,17 @@ export async function writePiece(llm: Llm, c: PieceContext, spread = 0): Promise
   return last;
 }
 
-/** Écrit tous les morceaux manquants, quelques-uns à la fois. */
+/** Marque d'un mini-jeu pas lancé faute de temps : il sera écrit à la requête suivante. */
+export const LATER = "__plus_tard__";
+
+/** Écrit tous les morceaux manquants, quelques-uns à la fois (aucun nouveau lancé après stopAt). */
 export async function writePieces(
   llm: Llm,
   frame: Obj,
   todo: Array<{ kind: "level" | "phase"; index: number; type: string; issues?: Issue[] }>,
   base: Omit<PieceContext, "frame" | "kind" | "index" | "type" | "issues">,
   concurrency = 3,
+  stopAt?: number,
 ): Promise<Array<{ kind: "level" | "phase"; index: number; type: string; result: { mechanic: Obj; win?: unknown[] } | { error: string } }>> {
   const out: Array<{ kind: "level" | "phase"; index: number; type: string; result: { mechanic: Obj; win?: unknown[] } | { error: string } }> = [];
   let next = 0;
@@ -249,6 +253,7 @@ export async function writePieces(
     while (next < todo.length) {
       const n = next++;
       const t = todo[n]!;
+      if (stopAt && Date.now() > stopAt) { out.push({ ...t, result: { error: LATER } }); continue; }
       const result = await writePiece(llm, { ...base, frame, ...t }, n);
       out.push({ ...t, result });
     }

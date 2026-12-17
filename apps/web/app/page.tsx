@@ -1,52 +1,70 @@
-import Link from "next/link";
+import GameList from "@/components/studio/GameList";
+import Login from "@/components/studio/Login";
+import NewGame from "@/components/studio/NewGame";
+import LlmCheck from "@/components/studio/LlmCheck";
 import SiteNav from "@/components/site/SiteNav";
+import { listGames } from "@/lib/cartridges";
+import { dbConfigured } from "@/lib/db";
+import { generationsThisMonth, getSession, liveGamesCount } from "@/lib/session";
+import { studioConfigured } from "@/lib/studio-auth";
 
-const MECHS = [
-  ["ATTRAPE-TOUT", "Façon Kaboom! : filtrer un flux de mails, de données, de tickets.", "précision · rappel"],
-  ["TAPE-ALERTE", "Tape-taupe : traiter les incidents avant qu'ils repartent.", "SLA · MTTR"],
-  ["JAUGE", "Swing de golf 8-bit : doser un seuil, un budget, une fréquence.", "zone optimale"],
-  ["MÉMOIRE", "Façon Simon : retenir l'ordre d'une procédure.", "série parfaite"],
-  ["ROUE", "Roue de jeu télévisé : hasard ou adresse, les aléas du métier.", "espérance"],
-  ["TRI", "Accepter ou rejeter, carte par carte, selon la règle.", "erreurs évitées"],
-  ["QUIZ", "Le savoir du poste, avec l'explication à chaque réponse.", "bonnes réponses"],
-  ["RÉGLAGE", "Trouver le compromis entre coût et qualité.", "optimum"],
-  ["ÉCHANGE", "Convaincre un comité, recueillir un besoin.", "adhésion"],
-];
+export const dynamic = "force-dynamic";
 
-/** Accueil : présentation, accès au studio, aux démos et à la galerie. */
-export default function Home() {
+const lim = (n: number) => (Number.isFinite(n) ? String(n) : "∞");
+
+export default async function StudioPage() {
+  const session = await getSession();
+  if (!session)
+    return (
+      <>
+        <SiteNav current="/studio" />
+        <Login configured={studioConfigured()} />
+      </>
+    );
+
+  const problems: string[] = [];
+  if (!dbConfigured()) problems.push("DATABASE_URL n'est pas réglé : le studio a besoin de la base Neon.");
+  const mock = process.env.PRESS_HIRE_MOCK_LLM === "1";
+  const qwenKey = process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY;
+  // fournisseurs capables d'écrire un jeu entier (Groq gratuit est trop limité par minute pour cette étape)
+  const writers = [
+    process.env.GEMINI_API_KEY && "Gemini",
+    process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN && "Cloudflare",
+    process.env.ZAI_API_KEY && "Z.ai",
+    qwenKey && "Qwen",
+    process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_MODEL && "OpenRouter",
+    process.env.MISTRAL_API_KEY && "Mistral",
+    process.env.NVIDIA_API_KEY && "NVIDIA",
+    process.env.GROQ_API_KEY && Number(process.env.GROQ_TPM) >= 40000 && "Groq",
+  ].filter(Boolean);
+  if (!mock && !writers.length)
+    problems.push(
+      process.env.GROQ_API_KEY
+        ? "Seul Groq est configuré : son quota gratuit (8 à 12k jetons/min) suffit pour l'analyse, pas pour écrire un jeu. Ajoute GEMINI_API_KEY, Cloudflare (CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN) ou ZAI_API_KEY."
+        : "Aucune clé de modèle : ajoute GEMINI_API_KEY et Cloudflare ou ZAI_API_KEY (et GROQ_API_KEY pour accélérer) dans les variables Vercel.",
+    );
+  else if (!mock && writers.length === 1)
+    problems.push(`Un seul fournisseur peut écrire les jeux (${writers[0]}) : ajoute-en un deuxième (Cloudflare ou Z.ai, gratuits) pour qu'une panne ne bloque pas la génération.`);
+  if (!process.env.NTFY_TOPIC) problems.push("NTFY_TOPIC n'est pas réglé : pas de notification quand quelqu'un joue.");
+
+  const [games, used, live] = dbConfigured()
+    ? await Promise.all([listGames(session.accountId), generationsThisMonth(session.accountId), liveGamesCount(session.accountId)])
+    : [[], 0, 0];
+
   return (
     <>
-      <SiteNav current="/" />
-      <main className="crt">
-        <section className="home-hero">
-          <h1 className="logo">PRESS HIRE</h1>
-          <p className="lead">Une offre d&apos;emploi en entrée, un jeu rétro 8-bit en sortie. Les vraies missions du poste deviennent des niveaux, à jouer en cinq minutes.</p>
-          <div className="home-cta">
-            <Link className="btn8 go" href="/studio">CRÉER UN JEU ▶</Link>
-            <Link className="btn8 go" href="/cv">MON CV EN JEU ▶</Link>
-            <Link className="btn8" href="/demos">JOUER À UNE DÉMO</Link>
-            <Link className="btn8" href="/gallery">VOIR LES DÉCORS</Link>
-          </div>
-        </section>
-
-        <section className="home-sec" id="comment">
-          <h2>COMMENT ÇA MARCHE</h2>
-          <div className="home-steps">
-            <div><b>1 · COLLE L&apos;OFFRE</b>Le lien, ou le texte si le site demande une connexion. Ajoute des consignes si tu veux.</div>
-            <div><b>2 · L&apos;AGENT CRÉE LE JEU</b>Il lit l&apos;offre, choisit décor, ton et mécaniques, vérifie que chaque niveau se gagne, corrige ce qui cloche.</div>
-            <div><b>3 · TESTE ET PUBLIE</b>Tu joues l&apos;aperçu, tu publies, tu reçois un lien à joindre à ta candidature. Une notification arrive quand quelqu&apos;un joue.</div>
-          </div>
-        </section>
-
-        <section className="home-sec">
-          <h2>LES MÉCANIQUES</h2>
-          <div className="home-mechs">
-            {MECHS.map(([n, d, k]) => <div key={n}><b>{n}</b>{d} <i>· {k}</i></div>)}
-          </div>
-        </section>
-
-        <p className="home-foot">PRESS HIRE · jeux de candidature rétro</p>
+      <SiteNav current="/studio" />
+      <main className="st">
+        <div className="st-top">
+          <h1>STUDIO</h1>
+          <p className="st-usage">
+            Offre <b>{session.plan.label}</b> · jeux générés ce mois-ci <b>{used}/{lim(session.plan.generationsPerMonth)}</b> · en ligne <b>{live}/{lim(session.plan.liveGames)}</b>
+          </p>
+        </div>
+        {problems.length > 0 && <div className="st-card hot">{problems.map((p) => <p key={p} className="st-warn">{p}</p>)}</div>}
+        <NewGame />
+        <LlmCheck />
+        <GameList games={games.map((g) => ({ ...g, created_at: String(g.created_at), last_play_at: g.last_play_at ? String(g.last_play_at) : null }))} />
       </main>
     </>
   );

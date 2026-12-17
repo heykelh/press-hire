@@ -26,7 +26,15 @@ export default function CvForm() {
     setBusy(true);
     push({ kind: "s", text: "> INSERT COIN… création de ton jeu (2 à 4 minutes)" });
     try {
-      const res = await fetch("/api/cv/generate", { method: "POST", body: form });
+      let ended = false;
+      let quiet: ReturnType<typeof setTimeout> | undefined;
+      let resume: string | null = null;
+      // relais : le serveur passe la main quand il manque de temps, on relance aussitôt avec { resume }
+      for (let relay = 0; relay <= 4; relay++) {
+      const res = resume
+        ? await fetch("/api/cv/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ resume }) })
+        : await fetch("/api/cv/generate", { method: "POST", body: form });
+      resume = null;
       if (!res.ok || !res.body) {
         const j = await res.json().catch(() => ({ error: `erreur ${res.status}` }));
         setError(j.error ?? `erreur ${res.status}`);
@@ -36,8 +44,6 @@ export default function CvForm() {
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       let buf = "";
-      let ended = false;
-      let quiet: ReturnType<typeof setTimeout> | undefined;
       const arm = () => { clearTimeout(quiet); quiet = setTimeout(() => reader.cancel("silence").catch(() => {}), 90_000); };
       arm();
       for (;;) {
@@ -53,11 +59,14 @@ export default function CvForm() {
           const ev = JSON.parse(raw);
           if (ev.type === "wait") {
             setLines((x) => (x.at(-1)?.kind === "t" ? [...x.slice(0, -1), { kind: "t", text: `  ${ev.message}` }] : [...x, { kind: "t", text: `  ${ev.message}` }]));
-          } else if (ev.type === "step") push({ kind: "s", text: `> ${ev.message}` });
+          } else if (ev.type === "pause") { resume = ev.job; push({ kind: "s", text: `> ${ev.message}` }); }
+          else if (ev.type === "step") push({ kind: "s", text: `> ${ev.message}` });
           else if (ev.type === "warn") push({ kind: "w", text: `! ${ev.message}` });
           else if (ev.type === "fail") { ended = true; push({ kind: "f", text: `✗ ${ev.message}` }); }
           else if (ev.type === "done") { ended = true; push({ kind: "d", text: `★ « ${ev.title} » est prêt !` }); setDone({ slug: ev.slug, title: ev.title, manage: ev.manage }); }
         }
+      }
+      if (ended || !resume) break;
       }
       clearTimeout(quiet);
       if (!ended) push({ kind: "f", text: "✗ La connexion a été coupée avant la fin. Réessaie." });

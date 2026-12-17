@@ -41,7 +41,13 @@ export default function NewGame() {
     setBusy(true); setLines([]); setDone(null); setPublished(null); setPubError(null);
     push({ kind: "s", text: "> INSERT COIN… génération lancée" });
     try {
-      const res = await fetch("/api/studio/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      // relais : quand le serveur manque de temps (300 s par requête), il passe la main et on relance aussitôt
+      let payload: unknown = body;
+      let ended = false; // un message de fin (réussite ou échec) est arrivé
+      let quiet: ReturnType<typeof setTimeout> | undefined;
+      for (let relay = 0; relay <= 4; relay++) {
+      let resumeId: string | null = null;
+      const res = await fetch("/api/studio/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => ({ error: `erreur ${res.status}` }));
         push({ kind: "f", text: `✗ ${err.error ?? res.status}` });
@@ -50,9 +56,7 @@ export default function NewGame() {
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       let buf = "";
-      let ended = false; // un message de fin (réussite ou échec) est arrivé
       // plus aucune nouvelle du serveur pendant 90 s (il envoie un signe de vie toutes les 20 s) : connexion morte
-      let quiet: ReturnType<typeof setTimeout> | undefined;
       const arm = () => { clearTimeout(quiet); quiet = setTimeout(() => reader.cancel("silence").catch(() => {}), 90_000); };
       arm();
       for (;;) {
@@ -70,6 +74,7 @@ export default function NewGame() {
             setLines((x) => (x.at(-1)?.kind === "t" ? [...x.slice(0, -1), { kind: "t", text: `  ${ev.message}` }] : [...x, { kind: "t", text: `  ${ev.message}` }]));
             continue;
           }
+          if (ev.type === "pause") { resumeId = ev.job; push({ kind: "s", text: `> ${ev.message}` }); continue; }
           if (ev.type === "step") push({ kind: "s", text: `> ${ev.message}` });
           else if (ev.type === "warn") push({ kind: "w", text: `! ${String(ev.message).slice(0, 220)}` });
           else if (ev.type === "fail") {
@@ -85,6 +90,9 @@ export default function NewGame() {
             router.refresh();
           }
         }
+      }
+      if (ended || !resumeId) break;
+      payload = { resume: resumeId };
       }
       clearTimeout(quiet);
       if (!ended) push({ kind: "f", text: "✗ Le serveur a coupé la génération sans répondre (délai dépassé ou connexion perdue). Relance-la ; si ça se répète, envoie-moi le journal." });

@@ -108,6 +108,17 @@ create table if not exists share_links (
 );
 create index if not exists share_links_slug_idx on share_links (slug);
 alter table play_events add column if not exists ref text;
+
+-- Relais d'une génération entre deux requêtes (Vercel coupe à 300 s) : état gardé au plus 2 heures
+create table if not exists gen_jobs (
+  id         text primary key,
+  owner_id   text        not null,
+  kind       text        not null,
+  input      jsonb       not null,
+  memo       jsonb       not null default '{}'::jsonb,
+  relay      integer     not null default 0,
+  updated_at timestamptz not null default now()
+);
 `;
 
 /** Les instructions une par une (sans commentaires). */
